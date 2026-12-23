@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taintguard"
+version = "0.1.0"
+description = "Provenance-gated tool calls: a taint-tracking defense against indirect prompt injection in LLM agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Meriem Benalia" }]
+dependencies = []
+
+[project.optional-dependencies]
+analysis = ["pandas>=2.0", "matplotlib>=3.7", "scipy>=1.10"]
+dev = ["pytest>=7", "ruff>=0.4", "pandas>=2.0", "matplotlib>=3.7", "scipy>=1.10"]
+
+[tool.setuptools.packages.find]
+include = ["taintguard*"]
+
+[tool.ruff]
+line-length = 132
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E731", "B905"]

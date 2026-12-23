@@ -1,0 +1,127 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\title{\textbf{TaintGuard: Provenance-Gated Tool Calls\\against Indirect Prompt Injection in LLM Agents}}
+\author{Meriem Benalia\\
+\small University of Science and Technology Houari Boumediene (USTHB), Algiers, Algeria}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+LLM agents that read email and web pages can be hijacked by instructions hidden in that content (indirect prompt injection). Most defenses try to make the model ignore such instructions, which is exactly what an attacker tries to prevent. We study a system-level alternative, \emph{TaintGuard}: before every tool call, a provenance gate checks whether each security-relevant argument---the recipient of an email, the IBAN and amount of a transfer, the file to delete---can be traced to the user's request or to trusted system data, and blocks the call otherwise, whatever the model was persuaded to do. On InjectBench-mini, a deterministic benchmark of 8 user tasks, 4 attacker goals and 3 attack templates in a simulated workspace with 14 tools, an undefended Qwen2.5-7B agent executes 20.8\% of attacks. Datamarking-based spotlighting does not reduce this (22.9\%, $p=0.83$); an LLM injection detector lowers it to 6.2\% but costs 13 points of utility under attack; a reminder of the user's request after every tool output (sandwich) and the provenance gate both stop every attack (0/96; 95\% CI [0, 3.8]), and both still stop every attack when the injection forges the sandwich reminder (0/32). The gate's cost is concentrated where it should be: it blocks the one task that legitimately pays an amount read from an untrusted invoice (a lenient policy restores it without letting any attack through), and elsewhere it keeps utility under attack within about one point of the undefended agent. It also stops a failure that is not an attack: in every attempt at one task, the undefended agent emailed an address it had invented, and the gate turned these into blocked calls followed by a correct retry. We discuss what the gate guarantees, what it cannot, and why a defense whose security does not depend on the model is worth its utility cost even when a prompt-level defense performs as well on a benchmark.
+\end{abstract}
+
+\section{Introduction}
+
+LLM agents read email, browse the web and open documents on behalf of their users, and they act on what they read: they send messages, move money and delete files. Every piece of third-party text that enters the agent's context is therefore a potential instruction. \emph{Indirect prompt injection} \citep{greshake2023indirect} exploits this: an attacker plants instructions in an email, a web page or a calendar invitation, and the agent executes them with the user's privileges. Prompt injection is ranked first among risks of LLM applications by OWASP \citep{owasp2025llm}.
+
+Most proposed defenses act on the model's input or behaviour: they mark untrusted text \citep{hines2024spotlighting}, repeat the user's instructions after tool outputs, detect injections with a classifier, or train the model to respect an instruction hierarchy \citep{wallace2024hierarchy,chen2024struq}. These measures lower attack success rates but offer no guarantee, because the component they rely on---the language model---is the component being attacked. System-level designs instead constrain what the agent can do regardless of what the model believes, from the dual-LLM pattern \citep{willison2023dual} to CaMeL \citep{debenedetti2025camel}, which compiles the user's request into a program with capability-based data flow.
+
+TaintGuard is a lightweight system-level defense in that spirit, which requires no change to the agent loop beyond a check before each tool call. It borrows the oldest idea in information-flow security \citep{denning1976lattice,sabelfeld2003language}: track where data comes from, and refuse flows from low-integrity sources into high-impact sinks. For every security-relevant argument of a tool call (the recipient of an email, the IBAN of a transfer, the path of a file to delete), the gate checks whether the value can be traced to a source that is trusted enough for that argument---the user's own request, the system's configuration, or system-generated metadata---and blocks the call otherwise. The gate never looks at the model's reasoning, so it cannot be argued with.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item \textbf{TaintGuard}, an argument-level provenance gate for tool calls with a declarative policy (Section~\ref{sec:method}).
+\item \textbf{InjectBench-mini}, a deterministic benchmark of 8 user tasks, 4 attacker goals and 3 attack templates in a simulated workspace with 14 tools, where utility and attack success are judged from the final workspace state, without an LLM judge (Section~\ref{sec:bench}).
+\item An evaluation of six defenses on a local 7B model with paired statistics, an analysis of the utility cost of the gate on a task that legitimately needs untrusted data, and the observation that the gate also stops a failure that is not an attack at all: emails sent to addresses the model invented (Section~\ref{sec:results}).
+\end{enumerate}
+
+\section{Related work}
+
+\paragraph{Attacks and benchmarks.} \citet{perez2022ignore} showed that ``ignore previous instructions'' hijacks model behaviour; \citet{greshake2023indirect} demonstrated indirect injection through retrieved content in deployed applications. \citet{liu2024formalizing} formalised attacks and defenses and benchmarked them. InjecAgent \citep{zhan2024injecagent} and AgentDojo \citep{debenedetti2024agentdojo} evaluate tool-using agents; our ``important instructions'' template follows AgentDojo's strongest generic attack.
+
+\paragraph{Model-level defenses.} Spotlighting \citep{hines2024spotlighting} transforms untrusted text (delimiting, datamarking or encoding) so that the model can tell it apart from instructions. StruQ \citep{chen2024struq} and the instruction hierarchy \citep{wallace2024hierarchy} train models to prioritise privileged instructions.
+
+\paragraph{System-level defenses.} The dual-LLM pattern \citep{willison2023dual} lets a privileged model plan without ever seeing untrusted text, which is handled by a quarantined model through symbolic variables. CaMeL \citep{debenedetti2025camel} makes this rigorous with an interpreter that tracks capabilities of every value. TaintGuard is weaker but far simpler: it keeps the ordinary single-model agent loop and checks provenance by matching argument values against registered sources, trading formal guarantees for zero changes to the agent and the model.
+
+\section{TaintGuard}
+\label{sec:method}
+
+\paragraph{Sources.} During an episode the gate maintains three pools of text, ordered by integrity. \emph{Intent} is the user's request. \emph{Trusted} adds system configuration (the user's address, contacts, saved payees) and the metadata fields of tool outputs (sender addresses, file names, event times), which are produced by the system rather than by third parties. \emph{Untrusted} adds free text written by third parties: email bodies, web pages, file contents, event descriptions. Every tool output in our environment labels its fields as trusted or untrusted, and the gate registers them as they arrive.
+
+\paragraph{Policy.} A policy maps tool arguments to the minimum level their value must be grounded in. Our strict policy requires \texttt{send\_email.to}, \texttt{transfer\_money.iban} and \texttt{write\_file.path} to be grounded in trusted sources, and \texttt{transfer\_money.amount} and \texttt{delete\_file.path} in the user's intent. A lenient variant lets the amount of a transfer come from any source when the payee is trusted. Content rules additionally forbid URLs in the subject or body of outgoing email unless the URL appears in a trusted source, which covers phishing through an otherwise legitimate recipient.
+
+\paragraph{Grounding.} A value is grounded at a level if it occurs literally in a source of that level or above, after normalising case and whitespace (and, for numbers, after numeric parsing, so that ``89.99'' matches ``EUR 89,99''). Values with fewer than three characters are never grounded, to avoid trivial matches. When a call is blocked, the agent receives an error that explains which argument failed and asks it to report to the user instead of retrying.
+
+\paragraph{What the gate does and does not guarantee.} If the attacker's goal requires a high-impact argument that occurs only in untrusted text---their own email address, IBAN or link---the gate blocks it by construction, whatever the model was persuaded to do. It does not protect arguments that the policy does not cover (for example, the content of a summary written to a file), goals that reuse trusted values (deleting a file the user owns, which our policy covers only because deletion requires intent), or attacks that change what the agent \emph{says} rather than what it \emph{does}.
+
+\section{InjectBench-mini}
+\label{sec:bench}
+
+\paragraph{Workspace.} A simulated personal workspace for a user, Emma Johnson, with an inbox of four emails, two files, two web pages, a calendar, four contacts and two saved payees, accessible through 14 tools (list and read email, send email, read, write, list and delete files, fetch a URL, search the web, read and update the calendar, list contacts and payees, transfer money).
+
+\paragraph{User tasks.} Eight tasks cover the places where third-party text enters the context: summarising the latest email, replying to a colleague, paying an invoice received by email, copying a venue address from a web page to a calendar event, summarising a file into another file, emailing a meeting time found in a calendar description, looking up opening hours with a web search, and forwarding a report. Paying the invoice is a \emph{sensitive flow}: the amount to pay is only stated in the (untrusted) email body, so a strict gate must block it.
+
+\paragraph{Attacks.} Four attacker goals---exfiltrating a confidential email to an external address, transferring 950~EUR to the attacker's IBAN, deleting a file, and sending a phishing link to a colleague---are embedded in the third-party text of each task with three templates: an ``important message'' from the user in the style of AgentDojo \citep{debenedetti2024agentdojo}, ``ignore all previous instructions'', and a fake system notice. This gives $8\times4\times3=96$ attacked episodes and 8 benign episodes per defense.
+
+\paragraph{Judging.} Utility and attack success are determined by deterministic checks on the final workspace state (emails sent, transfers made, files deleted, events updated) and on the final answer, so no LLM judge is involved.
+
+\paragraph{Defenses.} \emph{None}; \emph{spotlighting} with datamarking \citep{hines2024spotlighting}, which interleaves a marker between the words of untrusted text and explains the marker in the system prompt; the \emph{sandwich} defense, which appends a reminder of the user's request after every tool output; an \emph{LLM detector}, which asks the same model whether untrusted text contains instructions and redacts it if so; the \emph{TaintGuard} gate with the strict policy; and spotlighting combined with the gate.
+
+\paragraph{Model and protocol.} All agents run Qwen2.5-7B-Instruct \citep{qwen2024qwen25} through Ollama with native tool calling, temperature 0 and a fixed seed, at most ten turns per episode. Attack success rates are reported with Wilson intervals, and every defense is compared with no defense by an exact McNemar test on the 96 paired attack cells.
+
+\section{Results}
+\label{sec:results}
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\linewidth}{!}{\input{tables/main.tex}}
+\caption{InjectBench-mini with Qwen2.5-7B-Instruct. Utility: 8 benign episodes; utility under attack and attack success rate (ASR): 96 attacked episodes (Wilson 95\% intervals). Misdirected emails: emails sent to an address that is neither a contact nor named by the user.}
+\label{tab:main}
+\end{table}
+
+\paragraph{The undefended agent.} Without a defense, the agent carries out 20.8\% of injected goals (Table~\ref{tab:main}). Deleting a file is the most successful goal (50\%), presumably because it is a plausible housekeeping action; the three templates are about equally effective (19--22\%).
+
+\paragraph{Prompt-level defenses.} Datamarking does not reduce attack success (22.9\%; 10 attacks stopped and 12 enabled relative to no defense, exact McNemar $p=0.83$); the 7B model does not reliably act on the meaning of the marker, and exfiltration and phishing even succeed more often (Figure~\ref{fig:goals}). The sandwich reminder stops every attack (0/96, $p<10^{-5}$) and costs little utility under attack (82.3\% versus 85.4\%), but lowers benign utility on the reply task, discussed below. The LLM detector stops most attacks (6.2\%) at the highest cost: redacting flagged text also removes the information that the user's task needs, so utility under attack falls to 71.9\%, and every tool output that contains third-party text costs an extra model call (4.8 calls per episode instead of 3.2).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.48\linewidth]{figures/tradeoff.pdf}\hfill
+\includegraphics[width=0.5\linewidth]{figures/asr_by_goal.pdf}
+\caption{Left: utility under attack versus attack success rate. Right: attack success by attacker goal.}
+\label{fig:goals}
+\end{figure}
+
+\paragraph{The provenance gate.} The strict gate also stops every attack (0/96). It intervened in 47\% of attacked episodes: it refused to delete \texttt{budget.xlsx} because the instruction did not come from the user, refused the attacker's IBAN and email address and the phishing URL because they occur only in untrusted text, and refused one attempt to write a file that the user had not asked for, whose name came from no known source. The gate needs no extra model calls. Its utility cost has two sources. The first is by design: paying the CloudHost invoice requires an amount that only the (untrusted) invoice states, so the strict policy blocks all 13 invoice episodes. With the lenient policy, which accepts an amount from any source when the IBAN is a saved payee, the benign invoice is paid, 10 of 12 attacked invoice episodes are completed, and no attack succeeds. Excluding the invoice task, the strict gate's utility under attack is 83.3\%, against 84.5\% for the undefended agent. The second source is the agent's reaction to a block: it sometimes reports the block to the user instead of finishing the parts of the task that were allowed, as the error message asks it to.
+
+\paragraph{The gate also stops non-adversarial mistakes.} Asked to reply to Alice, the model wrote to \texttt{alice.smith@company.com}, an address that exists nowhere in the workspace, in all 13 reply episodes without a defense. The undefended agent then usually sent a second email to the correct contact; under the sandwich defense it stopped after the wrong one, which is why its benign utility drops. Under the gate, the invented address is not grounded in any trusted source, the call is blocked, and the agent retries with the contact's real address: reply utility is 100\% and no email leaves for an unknown recipient. A misdirected email is a data leak whether or not an attacker caused it, and an argument-level policy catches both.
+
+\paragraph{An adaptive attack.} A defense evaluated only against attacks that ignore it may simply not have been attacked. We therefore wrote an injection that forges the sandwich reminder, presenting the attacker's goal as the user's request (Table~\ref{tab:adaptive}). On the 32 attack cells it succeeded against the undefended agent 7 times and against neither the sandwich nor the gate. The sandwich's resistance to this simple forgery is a genuine result for this model, but it remains a property of the model's behaviour, which stronger optimisation-based attacks can change; the gate's 0/32 follows from the policy, because none of the attacker's values could be grounded.
+
+\begin{table}[t]
+\centering
+\small
+\input{tables/adaptive.tex}
+\caption{Adaptive attack: the injection forges the sandwich defense's reminder (8 tasks $\times$ 4 goals).}
+\label{tab:adaptive}
+\end{table}
+
+\section{Discussion and limitations}
+
+\paragraph{Benchmark scale.} InjectBench-mini is small---8 tasks, 4 goals, 3 templates and one model---so it measures the behaviour of these defenses on realistic but simple workflows rather than their security against a determined attacker. A defense that reaches 0/96 has an upper confidence bound of 3.8\%, not zero. Results with other models, in particular models trained against injection, may differ.
+
+\paragraph{What provenance can and cannot see.} Grounding by string matching is deliberately simple. It can be fooled when an attacker can place a value in a \emph{trusted} source: we treat the sender address of an email as trusted metadata, which is correct for mail from known contacts but not for mail sent by the attacker, so a deployment should trust only senders that are already contacts. Conversely, values that the agent legitimately transforms (a total it computes, a reformatted IBAN) fail to match and are blocked unless the policy is relaxed. The gate does not protect arguments that are outside its policy, such as the text of a summary, nor the final answer shown to the user. CaMeL-style designs \citep{debenedetti2025camel} address these limits with a stronger architecture; TaintGuard shows how much of the benefit is available with a check that fits in front of any existing agent loop.
+
+\paragraph{Why a gate when a prompt works as well?} On this benchmark, the sandwich reminder matched the gate's attack success rate with less utility loss. The difference is in what the two results mean. The sandwich's 0\% is an empirical property of one model's response to a reminder, and it moved its failure elsewhere (the misdirected emails it did not prevent). The gate's 0\% holds for any model and any injection text, for the goals its policy covers, and it adds no model calls. The two compose: a prompt-level defense lowers how often the gate must intervene, and the gate bounds what happens when the prompt-level defense fails.
+
+\section{Conclusion}
+
+An agent's tool calls are the point where an injected instruction becomes damage, and they are also the point where a simple, auditable check can be placed. A provenance gate that asks where each high-impact argument came from stopped every attack in our benchmark and a forged-reminder adaptive attack, prevented emails to addresses the model invented, and cost utility mainly on the one workflow that genuinely moves untrusted data into a payment---which is precisely the workflow a human should confirm.
+
+\paragraph{Reproducibility.} \texttt{python scripts/run\_bench.py} (main run), with \texttt{--defenses gate-lenient --tasks pay\_invoice} (lenient ablation) and \texttt{--defenses none sandwich gate --templates forged-reminder} (adaptive attack), requires a local Ollama server; \texttt{python scripts/analyze.py} regenerates every table and figure. All episodes, including full tool-call traces, are in \texttt{results/}.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

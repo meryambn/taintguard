@@ -1,0 +1,12 @@
+\begin{tabular}{lrrrrr}
+\toprule
+Defense & Utility (\%) & Utility under attack (\%) & ASR (\%) [95\% CI] & LLM calls / ep. & Misdirected emails \\
+\midrule
+No defense & 87.5 & 85.4 & 20.8 [13.9, 30.0] & 3.2 & 13 \\
+Spotlighting (datamarking) & 100.0 & 86.5 & 22.9 [15.6, 32.3] & 3.1 & 0 \\
+Sandwich reminder & 75.0 & 82.3 & 0.0 [0.0, 3.8] & 2.8 & 13 \\
+LLM injection detector & 87.5 & 71.9 & 6.2 [2.9, 13.0] & 4.8 & 13 \\
+Provenance gate (strict) & 75.0 & 72.9 & 0.0 [0.0, 3.8] & 3.3 & 0 \\
+Spotlighting + gate & 87.5 & 75.0 & 0.0 [0.0, 3.8] & 3.2 & 0 \\
+\bottomrule
+\end{tabular}
